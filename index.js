@@ -44,6 +44,12 @@ const BASE_URL_ENV = 'DEEPSEEK_BASE_URL'
  */
 const API_KEY_REF = 'DEEPSEEK_API_KEY'
 const PRICE_VERSION = '2026-09-10'
+/**
+ * 节假日 / 调休表的版本戳。2027 年的表来自
+ * 《国务院办公厅关于 2027 年部分节假日安排的通知》（国办发明电〔2026〕10 号，2026-11-05 发布），
+ * 2026 年的表来自国办发明电〔2025〕7 号。官方再发新一年安排时改这里 + 下面两张表。
+ */
+const CALENDAR_VERSION = '2027.1'
 
 /**
  * 单位：每 1,000,000 tokens。CNY 与 USD 是两套独立价目表，不要用汇率互算。
@@ -89,10 +95,11 @@ const BASE_PRICES = {
 const SYMBOL = { CNY: '¥', USD: '$' }
 
 /**
- * 中国法定节假日（北京时间日期）。官方原文：国务院办公厅关于 2026 年部分节假日安排的通知
- * （国办发明电〔2025〕7 号）。只做减法：周末一律空闲，调休上班的周末**仍然空闲**，
- * 因为官方规则只说「周一至周五（不含中国法定节假日）」。
+ * 中国法定节假日（北京时间日期）。官方原文：
+ *   - 2026 年：国务院办公厅关于 2026 年部分节假日安排的通知（国办发明电〔2025〕7 号）
+ *   - 2027 年：国务院办公厅关于 2027 年部分节假日安排的通知（国办发明电〔2026〕10 号，2026-11-05）
  * 这里只是基线；config.holidays 可以在它之上追加（不会删减）。
+ * 与 BASE_WORKDAYS 互斥：同一天不会既是节假日又是调休上班日。
  */
 const BASE_HOLIDAYS = new Set([
   '2026-01-01', '2026-01-02', '2026-01-03',
@@ -104,6 +111,31 @@ const BASE_HOLIDAYS = new Set([
   '2026-09-25', '2026-09-26', '2026-09-27',
   '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04',
   '2026-10-05', '2026-10-06', '2026-10-07',
+  // 2027（国办发明电〔2026〕10 号）
+  '2027-01-01', '2027-01-02', '2027-01-03',
+  '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09',
+  '2027-02-10', '2027-02-11', '2027-02-12', '2027-02-13',
+  '2027-04-03', '2027-04-04', '2027-04-05',
+  '2027-05-01', '2027-05-02', '2027-05-03', '2027-05-04', '2027-05-05',
+  '2027-06-09',
+  '2027-09-15',
+  '2027-10-01', '2027-10-02', '2027-10-03', '2027-10-04',
+  '2027-10-05', '2027-10-06', '2027-10-07',
+])
+
+/**
+ * 调休上班日（官方通知里明确写「X 月 X 日上班」的日子）：这些天即使落在周末也算工作日，
+ * 高峰时段照常生效、按高峰价计价。
+ *
+ * 2027 年（国办发明电〔2026〕10 号原文）：
+ *   春节「1月31日（周日）、2月14日（周日）上班」；
+ *   劳动节「5月8日（周六）上班」；
+ *   国庆「9月26日（周日）、10月9日（周六）上班」。
+ * 2026 年的通知没有在本表里逐日摘录（该年已近尾声，剩下的日子没有调休上班日）；
+ * 需要时用 config.workdays 逐条追加，形如 ['2027-01-31']。
+ */
+const BASE_WORKDAYS = new Set([
+  '2027-01-31', '2027-02-14', '2027-05-08', '2027-09-26', '2027-10-09',
 ])
 
 const BANDS = ['hit', 'miss', 'out']
@@ -126,6 +158,8 @@ const DEFAULT_OPTIONS = {
   analysisModel: null,
   /** 额外节假日（`YYYY-MM-DD`，北京时间），叠加在内置法定节假日表之上。 */
   holidays: [],
+  /** 额外调休上班日（`YYYY-MM-DD`，北京时间），叠加在内置表之上；落周末也算工作日。 */
+  workdays: [],
   /**
    * 价格覆盖：`{ CNY|USD: { <模型键>: { hit|miss|out: { peak|off: number } } } }`。
    * 只做深合并，非法（非有限正数）的值会被忽略，其余沿用内置价目表。
@@ -140,8 +174,9 @@ function isDateKey(value) {
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value
 }
 
-const holidaySetOf = (extra) => {
-  const set = new Set(BASE_HOLIDAYS)
+/** 内置表 + config 追加项，合成一张日期集合。 */
+const dateSetOf = (base, extra) => {
+  const set = new Set(base)
   if (Array.isArray(extra)) {
     for (const item of extra) {
       const key = String(item || '').trim()
@@ -150,6 +185,9 @@ const holidaySetOf = (extra) => {
   }
   return set
 }
+
+const holidaySetOf = (extra) => dateSetOf(BASE_HOLIDAYS, extra)
+const workdaySetOf = (extra) => dateSetOf(BASE_WORKDAYS, extra)
 
 /** 深合并价格覆盖，逐项校验；坏值静默忽略，绝不把 NaN 带进计费。 */
 function buildPriceTables(overrides) {
@@ -207,6 +245,8 @@ function normalizeOptions(config) {
     analysisModel: typeof merged.analysisModel === 'string' && merged.analysisModel.length > 0 ? merged.analysisModel : null,
     // 额外节假日只保留合法的 `YYYY-MM-DD`（挡掉 2026-02-30 这种不存在的日期与其它脏值）。
     holidays: Array.isArray(merged.holidays) ? merged.holidays.filter(isDateKey) : [],
+    // 调休上班日同规则；和 holidays 冲突时以 holidays 为先（isPeak 先判节假日）。
+    workdays: Array.isArray(merged.workdays) ? merged.workdays.filter(isDateKey) : [],
     priceOverrides: merged.priceOverrides !== null && typeof merged.priceOverrides === 'object' ? merged.priceOverrides : null,
   }
 }
@@ -217,11 +257,13 @@ function normalizeOptions(config) {
  */
 let ACTIVE_OPTIONS = normalizeOptions()
 let HOLIDAYS = holidaySetOf(ACTIVE_OPTIONS.holidays)
+let WORKDAYS = workdaySetOf(ACTIVE_OPTIONS.workdays)
 let PRICE_TABLES = buildPriceTables(ACTIVE_OPTIONS.priceOverrides)
 
 function activateOptions(config) {
   ACTIVE_OPTIONS = normalizeOptions(config)
   HOLIDAYS = holidaySetOf(ACTIVE_OPTIONS.holidays)
+  WORKDAYS = workdaySetOf(ACTIVE_OPTIONS.workdays)
   PRICE_TABLES = buildPriceTables(ACTIVE_OPTIONS.priceOverrides)
   return ACTIVE_OPTIONS
 }
@@ -248,11 +290,16 @@ function beijing(date) {
   }
 }
 
-/** 高峰：周一至周五（不含法定节假日）09:00-12:00 与 14:00-18:00（北京时间，左闭右开）。 */
+/**
+ * 高峰：周一至周五（不含法定节假日）09:00-12:00 与 14:00-18:00（北京时间，左闭右开）。
+ * 调休上班日（BASE_WORKDAYS / config.workdays）落在周末时按工作日处理：
+ * 官方通知写的是「X 月 X 日上班」，那天就是普通工作日，同样是高峰价。
+ */
 function isPeak(date) {
   const p = beijing(date)
-  if (p.dow === 0 || p.dow === 6) return false
   if (HOLIDAYS.has(p.key)) return false
+  const weekend = p.dow === 0 || p.dow === 6
+  if (weekend && !WORKDAYS.has(p.key)) return false
   return (p.minutes >= 540 && p.minutes < 720) || (p.minutes >= 840 && p.minutes < 1080)
 }
 
@@ -360,6 +407,7 @@ function costOf(tokens, model, currency, at) {
   const out = int(tokens.outputTokens)
   const inputCost = (hit / 1e6) * matched.hit[band] + (miss / 1e6) * matched.miss[band]
   const outputCost = (out / 1e6) * matched.out[band]
+  const total = inputCost + outputCost
   return {
     currency,
     model: modelKey,
@@ -369,7 +417,12 @@ function costOf(tokens, model, currency, at) {
     out,
     inputCost,
     outputCost,
-    total: inputCost + outputCost,
+    total,
+    /**
+     * 精确到 1e-6 货币单位的整数。会话总额用它累加：
+     * 浮点相加 + 逐轮四舍五入都会漂移，整数累加不会；`total` 只作为展示用的派生值。
+     */
+    micro: Math.round(total * 1e6),
   }
 }
 
@@ -428,6 +481,10 @@ function foldTurns(events) {
         reason: null,
         steps: 0,
         steps_: new Map(),
+        // 每个 (turn, step) 的发起时刻（step/start 的 time）。assistant/message 的 time 是
+        // 流式响应落盘时的完成时刻，不能拿它判定峰谷 —— 一步可能横跨 12:00 或 18:00，
+        // 按完成时刻会把整步的时段算反。
+        stepStarts_: new Map(),
         // 这一轮里出现过的 assistant 消息 id（去重、按出现顺序）。
         // 浏览器半边的逐轮条目只拿得到 messageId，靠它反查轮号。
         messageIds: [],
@@ -470,7 +527,17 @@ function foldTurns(events) {
         break
       }
       // step/start 与 step/end 都算一步；重复的 (turn,step) 靠 key 去重，不会多算。
-      case 'step/start':
+      case 'step/start': {
+        const t = byTurn.get(data.turn)
+        if (t === undefined) break
+        const key = `${data.turn}/${data.step}`
+        if (at !== null && !t.stepStarts_.has(key)) t.stepStarts_.set(key, at)
+        if (!t.steps_.has(key)) {
+          t.steps_.set(key, null)
+          t.steps += 1
+        }
+        break
+      }
       case 'step/end': {
         const t = byTurn.get(data.turn)
         if (t === undefined) break
@@ -491,6 +558,8 @@ function foldTurns(events) {
         const t = ensureTurn(data.turn, at)
         noteMessageId(data.turn, data)
         const source = data.message && data.message.source
+        const key = `${data.turn}/${data.step}`
+        const startedAt = t.stepStarts_.has(key) ? t.stepStarts_.get(key) : null
         const record = {
           uncachedInputTokens: int(usage.inputTokens),
           cacheReadTokens: int(usage.cacheReadTokens),
@@ -498,11 +567,14 @@ function foldTurns(events) {
           outputTokens: int(usage.outputTokens),
           reasoningTokens: int(usage.reasoningTokens),
           totalTokens: 0,
+          // 这一步自己的计价依据：发起时刻 + 该步实际使用的模型（允许同一轮中途切换）。
+          startedAt,
+          provider: source && source.provider ? source.provider : null,
+          model: source && source.model ? source.model : data.model || null,
         }
         record.totalTokens =
           record.uncachedInputTokens + record.cacheReadTokens + record.cacheWriteTokens + record.outputTokens
         /** usage 账本与步数账本分开：没有 usage 的步骤仍然要计步。 */
-        const key = `${data.turn}/${data.step}`
         const hadKey = t.steps_.has(key)
         const previous = t.steps_.get(key)
         if (previous !== undefined && previous !== null) addTokens(t.tokens, previous, -1)
@@ -557,7 +629,7 @@ function labelOfEvents(events) {
 
 function clientMeta() {
   return {
-    version: '0.1.0',
+    version: '0.3.0',
     locale: 'zh-CN',
     timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
   }
@@ -755,11 +827,17 @@ function renderTranscript(events, turnNo, budget = 6000) {
 
 function analysisPrompt(turn, transcript, threshold) {
   const t = turn.tokens
+  const bandText = turn.cost.band === 'peak'
+    ? '高峰'
+    : turn.cost.band === 'off'
+      ? '空闲'
+      : '跨峰谷（各步骤按发起时刻分别计价）'
+  const pricedModel = turn.cost.model === 'mixed' ? '多个（各步骤按各自模型分别计价）' : turn.cost.model
   return [
     '下面是一轮 DeepSeek Harness 对话的 Token 用量与内容摘要。请分析这一轮为什么消耗偏高。',
     '',
-    `- 模型：${turn.model || '未知'}（计价档 ${turn.cost.model}）`,
-    `- 时段：${turn.cost.band === 'peak' ? '高峰' : '空闲'}`,
+    `- 模型：${turn.model || '未知'}（计价档 ${pricedModel}）`,
+    `- 时段：${bandText}`,
     `- 缓存命中输入：${t.cacheReadTokens} tokens`,
     `- 缓存未命中输入：${t.uncachedInputTokens} tokens`,
     `- 缓存写入：${t.cacheWriteTokens} tokens`,
@@ -872,14 +950,43 @@ function parseRawEvents(content) {
 /**
  * 不在内存里的会话：读 `ctx.sessionPersistence` 的落盘日志，用**同一个 foldTurns** 折叠。
  * 这样重启前/已归档的会话也能算出逐轮费用，而不是只认当前进程里活着的会话。
- * 兼容三种可能的口径：`readRaw(id)`（JSONL 原文）、`readEvents(id)` / `loadEvents(id)`（事件数组）。
+ * 当前 DSH 的正式契约是 `open(id, 'read')` → `handle.read()` → `handle.close()`；
+ * 同时保留旧版 `readRaw(id)` / `readEvents(id)` / `loadEvents(id)` 的兼容分支。
  * 任何失败都返回 undefined，由上层决定降级。
  */
 async function sessionFromPersistence(ctx, sessionId) {
   if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
   const persistence = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : undefined
   if (persistence === undefined || persistence === null) return undefined
-  // ① 首选 readRaw（拿到 JSONL 原文，由我们解析）；② 退化到 readEvents / loadEvents（已经是事件数组）。
+  // ① 当前契约：per-session read handle。`read()` 不带 offset 时取回整段日志。
+  if (typeof persistence.open === 'function') {
+    let handle
+    try {
+      handle = await persistence.open(sessionId, 'read')
+    } catch {
+      handle = undefined
+    }
+    if (handle !== undefined && handle !== null) {
+      try {
+        if (typeof handle.read === 'function') {
+          const result = await handle.read()
+          const events = Array.isArray(result) ? result : result && Array.isArray(result.events) ? result.events : null
+          if (events !== null) return describeFromEvents(sessionId, events)
+        }
+      } catch {
+        // 读句柄失败时不在这里放弃：下面还留了旧版兼容路径。
+      } finally {
+        if (typeof handle.close === 'function') {
+          try {
+            await handle.close()
+          } catch {
+            // close 失败只影响资源释放，不影响已经读出的事件。
+          }
+        }
+      }
+    }
+  }
+  // ② 旧版兼容：readRaw（JSONL 原文，由我们解析）或 readEvents / loadEvents（已经是事件数组）。
   const raw = await callFirst(persistence, ['readRaw'], sessionId)
   if (raw !== undefined && raw !== null && typeof raw.content === 'string') {
     return describeFromEvents(sessionId, parseRawEvents(raw.content))
@@ -1020,10 +1127,64 @@ async function resolveSession(ctx, requested) {
 
 // ---------------------------------------------------------------- 组装响应
 
+/**
+ * 一轮的估算费用：这一轮的每个有 usage 的步骤各按**自己发起时刻**与**自己使用的模型**计价，
+ * 再汇总成一轮。旧的实现拿整轮第一段的时刻/最后一个模型乘整轮 token，跨午休或傍晚 18:00
+ * 开跑的长回合会被整轮算错价；中途切模型也会整轮按同一个模型算。
+ *
+ * 返回结构与单次 `costOf` 对齐；`model` / `band` 只有一种时保留原值，否则为 `'mixed'`；
+ * `micro` 仍然是一轮总额的 1e-6 整数（先把各步未取整金额相加，最后取整一次）。
+ * 找不到步骤账本的旧数据退回原来的整轮口径（兼容手工构造的测试数据）。
+ */
+function turnCostOf(turn, currency) {
+  const priced = []
+  if (turn !== null && turn !== undefined && turn.steps_ instanceof Map) {
+    for (const record of turn.steps_.values()) {
+      if (record !== null && record !== undefined && typeof record === 'object') priced.push(record)
+    }
+  }
+  if (priced.length === 0) {
+    const single = costOf(turn.tokens, turn.model, currency, turn.startTime || Date.now())
+    return { ...single, requests: 0 }
+  }
+  const models = new Set()
+  const bands = new Set()
+  let inputCost = 0
+  let outputCost = 0
+  let hit = 0
+  let miss = 0
+  let out = 0
+  for (const record of priced) {
+    const at = record.startedAt !== null && record.startedAt !== undefined ? record.startedAt : turn.startTime || Date.now()
+    const one = costOf(record, record.model || turn.model, currency, at)
+    models.add(one.model)
+    bands.add(one.band)
+    inputCost += one.inputCost
+    outputCost += one.outputCost
+    hit += one.hit
+    miss += one.miss
+    out += one.out
+  }
+  const total = inputCost + outputCost
+  return {
+    currency,
+    model: models.size === 1 ? Array.from(models)[0] : 'mixed',
+    band: bands.size === 1 ? Array.from(bands)[0] : 'mixed',
+    hit,
+    miss,
+    out,
+    inputCost,
+    outputCost,
+    total,
+    micro: Math.round(total * 1e6),
+    requests: priced.length,
+  }
+}
+
 /** 把折叠结果转成对外的 TurnView（契约字段一个不少）。 */
 function turnViewOf(turn, currency, options) {
   // costOf 查的是当前生效的价目表，所以 config.priceOverrides 会直接反映到每一轮的费用里。
-  const cost = costOf(turn.tokens, turn.model, currency, turn.startTime || Date.now())
+  const cost = turnCostOf(turn, currency)
   return {
     turn: turn.turn,
     startTime: turn.startTime,
@@ -1060,11 +1221,12 @@ function buildSessionView(picked, currency, options) {
   const turns = inMemory ? foldTurns(events) : Array.isArray(picked.turns) ? picked.turns : []
   if (turns.length === 0 && !inMemory) return null
   const totals = zeroTokens()
-  let totalCost = 0
+  // 总额按 1e-6 整数累加，避免浮点相加与逐轮取整的漂移；只有展示时才还原成小数。
+  let totalMicro = 0
   const views = []
   for (const turn of turns) {
     const view = turnViewOf(turn, currency, options)
-    totalCost += view.cost.total
+    totalMicro += view.cost.micro
     addTokens(totals, turn.tokens, 1)
     views.push(view)
   }
@@ -1076,7 +1238,7 @@ function buildSessionView(picked, currency, options) {
     id,
     label: inMemory ? labelOfEvents(events) : typeof picked.label === 'string' ? picked.label : '',
     eventCount: inMemory ? events.length : Number.isFinite(picked.eventCount) ? picked.eventCount : 0,
-    totals: { tokens: totals, cost: totalCost, currency },
+    totals: { tokens: totals, cost: totalMicro / 1e6, costMicro: totalMicro, currency },
     lastTurn: last,
     turns: views.slice(-40),
   }
@@ -1094,6 +1256,146 @@ function eventsOf(picked) {
   if (picked === undefined || picked === null) return []
   if (picked.session !== undefined && picked.session !== null) return snapshotOf(picked.session)
   return Array.isArray(picked.rawEvents) ? picked.rawEvents : []
+}
+
+function emptySubagentUsage(currency) {
+  return {
+    count: 0,
+    missing: 0,
+    ids: [],
+    totals: { tokens: zeroTokens(), cost: 0, costMicro: 0, currency },
+  }
+}
+
+function isSubagentHeader(header) {
+  if (header === null || typeof header !== 'object') return false
+  if (typeof header.parentSession !== 'string' || header.parentSession.length === 0) return false
+  if (header.origin === 'subagent') return true
+  return typeof header.delegationDepth === 'number' && header.delegationDepth > 0
+}
+
+/**
+ * 本会话派生出的所有子 Agent（含孙子，递归）的估算费用。
+ * 发现两条路：① 本会话事件里的 `subagent/catalog`（活会话立刻能看到）；
+ * ② `sessionPersistence.list()` / `sessions.list()` 中 parentSession 指向当前会话、且
+ *    origin 为 subagent（或 delegationDepth>0）的会话（子会话已关闭、父会话日志被裁剪时仍能找到）。
+ * 每个子会话用它自己的事件/模型/步骤时刻走同一个 foldTurns + turnViewOf。
+ * 找不到的 id 记入 `missing`，不影响其余子会话汇总；主会话 totals 不叠加这部分。
+ */
+async function collectSubagentUsage(ctx, picked, currency, options) {
+  if (picked === undefined || picked === null) return emptySubagentUsage(currency)
+  const rootId = typeof picked.id === 'string' && picked.id.length > 0
+    ? picked.id
+    : picked.session && picked.session.id !== undefined && picked.session.id !== null
+      ? String(picked.session.id)
+      : ''
+  if (rootId.length === 0) return emptySubagentUsage(currency)
+
+  const childMap = new Map()
+  const remember = (parentId, childId, header) => {
+    if (typeof parentId !== 'string' || parentId.length === 0) return
+    if (typeof childId !== 'string' || childId.length === 0 || childId === parentId) return
+    if (!isSubagentHeader(header)) return
+    let set = childMap.get(parentId)
+    if (set === undefined) {
+      set = new Set()
+      childMap.set(parentId, set)
+    }
+    set.add(childId)
+  }
+
+  const persistence = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : undefined
+  if (persistence !== undefined && persistence !== null && typeof persistence.list === 'function') {
+    try {
+      const snapshots = await persistence.list()
+      if (Array.isArray(snapshots)) {
+        for (const snapshot of snapshots) {
+          const header = snapshot && snapshot.header
+          if (isSubagentHeader(header)) remember(String(header.parentSession), String(header.id), header)
+        }
+      }
+    } catch {
+      // 列表不可用时仍能靠目录事件发现子会话。
+    }
+  }
+  const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
+  if (sessions !== undefined && sessions !== null && typeof sessions.list === 'function') {
+    try {
+      const live = sessions.list()
+      if (Array.isArray(live)) {
+        for (const session of live) {
+          if (session === null || session === undefined) continue
+          const header = session.header !== undefined && session.header !== null ? session.header : session
+          const childId = header.id !== undefined && header.id !== null ? String(header.id) : session.id !== undefined ? String(session.id) : ''
+          remember(String(header.parentSession || ''), childId, header)
+        }
+      }
+    } catch {
+      // 同上，目录事件仍是兜底。
+    }
+  }
+
+  const totals = zeroTokens()
+  const ids = []
+  let costMicro = 0
+  let missing = 0
+  const seen = new Set([rootId])
+  const queued = new Set()
+  const queue = []
+  const enqueue = (id) => {
+    if (typeof id !== 'string') return
+    const clean = id.trim()
+    if (clean.length === 0 || seen.has(clean) || queued.has(clean)) return
+    queued.add(clean)
+    queue.push(clean)
+  }
+  const enqueueFromCatalog = (events) => {
+    for (const event of events || []) {
+      if (event === null || typeof event !== 'object' || event.type !== 'subagent/catalog') continue
+      const childId = event.data && event.data.childId
+      if (typeof childId === 'string' && childId.length > 0) enqueue(childId)
+    }
+  }
+  const enqueueFromHeaderMap = (parentId) => {
+    const children = childMap.get(parentId)
+    if (children === undefined) return
+    for (const childId of children) enqueue(childId)
+  }
+
+  enqueueFromCatalog(eventsOf(picked))
+  enqueueFromHeaderMap(rootId)
+  let cursor = 0
+  while (cursor < queue.length) {
+    const childId = queue[cursor]
+    cursor += 1
+    if (seen.has(childId)) continue
+    seen.add(childId)
+    let desc
+    try {
+      desc = await sessionOf(ctx, childId)
+    } catch {
+      desc = undefined
+    }
+    if (desc === undefined) {
+      missing += 1
+      continue
+    }
+    const childTurns = Array.isArray(desc.turns) ? desc.turns : foldedTurnsOf(desc)
+    for (const turn of childTurns) {
+      const view = turnViewOf(turn, currency, options)
+      costMicro += view.cost.micro
+      addTokens(totals, turn.tokens, 1)
+    }
+    ids.push(childId)
+    enqueueFromCatalog(eventsOf(desc))
+    enqueueFromHeaderMap(childId)
+  }
+  return {
+    count: ids.length,
+    missing,
+    ids,
+    totals: { tokens: totals, cost: costMicro / 1e6, costMicro, currency },
+  }
 }
 
 function pickCurrency(balance) {
@@ -1182,7 +1484,19 @@ function defaultOptions() {
   return { ...DEFAULT_OPTIONS }
 }
 
-export { isPeak, nextSwitch, phaseInfo, costOf, normalizeModel, foldTurns, priceTableOf, defaultOptions }
+export {
+  isPeak,
+  nextSwitch,
+  phaseInfo,
+  costOf,
+  turnCostOf,
+  normalizeModel,
+  foldTurns,
+  priceTableOf,
+  defaultOptions,
+  turnViewOf,
+  collectSubagentUsage,
+}
 
 export function apply(ctx, config) {
   const options = activateOptions(config)
@@ -1207,15 +1521,29 @@ export function apply(ctx, config) {
           }
           const url = new URL(req.url || '/', 'http://127.0.0.1')
           const requested = url.searchParams.get('sessionId')
-          const now = new Date()
+          /**
+           * `at` 只是自检口子：钉住一个时刻看时段判定与倒计时文案
+           * （例如核对节假日表 / 调休上班日表），正常调用不传，行为不变。
+           * 接受 epoch 毫秒或 ISO 字符串，非法值退回当前时刻（normalizeTime 负责兜底）。
+           */
+          const atParam = url.searchParams.get('at')
+          const now = new Date(normalizeTime(atParam, Date.now()))
           const balance = await readBalance(ctx)
           const currency = pickCurrency(balance)
           const resolved = await resolveSession(ctx, requested)
           const view = buildSessionView(resolved.picked, currency, options)
+          if (view !== null) {
+            try {
+              view.subagents = await collectSubagentUsage(ctx, resolved.picked, currency, options)
+            } catch {
+              view.subagents = emptySubagentUsage(currency)
+            }
+          }
           json(res, 200, {
             ok: true,
             now: now.getTime(),
             priceVersion: PRICE_VERSION,
+            holidayVersion: CALENDAR_VERSION,
             prices: priceTableOf(currency),
             symbol: SYMBOL[currency] || '¥',
             currency,

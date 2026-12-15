@@ -4,7 +4,8 @@ DeepSeek Harness 的**账户余额 + 本会话计费**挂件。
 
 > A DeepSeek Harness widget that keeps your account balance in the sidebar, shows the running cost of the
 > current conversation, and offers a one-click AI breakdown of any single turn that burns more than a
-> configurable token threshold. Peak / off-peak pricing is applied per the official DeepSeek price list.
+> configurable token threshold. Each request is priced by its own start time and model, and child-agent
+> spending is reported separately. Peak / off-peak pricing follows the official DeepSeek price list.
 > No dependencies beyond DSH itself.
 
 ![dsh-simple-cost 在 DSH 里的样子：侧边栏账户区上方的余额与时段、每一轮动作行末尾的本轮费用与 A 按钮、输入框下方信息条里的本会话累计费用](assets/screenshot-1.png)
@@ -16,14 +17,14 @@ _侧边栏：账户余额 + 高峰/空闲时段 + 距下次切换；每轮动作
 | 落点 | Slot | 内容 |
 |---|---|---|
 | **侧栏底部「用户栏正上方」** | `sidebar.footer.action` | ① 账户余额（`¥` / `$`，含赠送余额）② 时段徽标：**高峰时段** / **空闲时段** 四个字 ③ 距下次切换的分钟数，如「90 分钟后转为高峰时段」 |
-| **会话页底部居中的信息条** | `conversation.composer.dock` | 本会话累计花费，如「本会话 ¥1.2345」。累计 token 与轮数由 DSH 自带的 `ContextMeter` 显示，本插件不再重复 |
-| **每一轮回答的动作行** | `conversation.chat.assistant-actions` | ① 紧跟「用量 xxM tok」之后的「· 本轮对话约 ¥0.1234」② 排在「存入记忆 / 开新分支」之后的「AI 分析」按钮（自绘 **A** 图标），本轮总 token ≥ 阈值时才出现 |
+| **会话页底部居中的信息条** | `conversation.composer.dock` | 本会话累计花费，如「本会话 ¥1.2345」。有子代理时在旁边另显示「子会话 ¥0.1234」（不计入本会话数字；悬停可见本会话 + 子会话参考合计、未取整原值及读取缺失提示）。累计 token 与轮数由 DSH 自带的 `ContextMeter` 显示，本插件不再重复 |
+| **每一轮回答的动作行** | `conversation.chat.assistant-actions` | ① 紧跟「用量 xxM tok」之后的「· 本轮对话约 ¥0.1234」；一轮跨峰谷或切换模型时带「跨峰谷/模型」小徽标，悬停说明按步骤分别计价 ② 排在「存入记忆 / 开新分支」之后的「AI 分析」按钮（自绘 **A** 图标），本轮总 token ≥ 阈值时才出现 |
 
 设计取向：**侧栏卡片只留「余额 + 时段」两行**，所有与本会话/单轮有关的信息都放进对话流本身，避免同一份数字在两处重复。
 
 ## 计费口径
 
-依据 DeepSeek 官方价目表（本插件内置版本戳 `PRICE_VERSION = 2026-09-10`，抓取日期 2026-10-13）：
+依据 DeepSeek 官方价目表（本插件内置版本戳 `PRICE_VERSION = 2026-09-10`，抓取日期 2026-10-13）。**每次 assistant 请求（一个 step）有 usage 就单独计价，再把同一轮的各步金额相加**：
 
 ```
 cost = 命中输入/1e6 × P_hit + 未命中输入/1e6 × P_miss + 输出/1e6 × P_out
@@ -31,10 +32,14 @@ cost = 命中输入/1e6 × P_hit + 未命中输入/1e6 × P_miss + 输出/1e6 ×
 
 - `P_*` 由 **(模型, 高峰|空闲)** 决定；**空闲价 = 高峰价 × 50%**（官方是两套并列的价目表，不是折扣）。
 - **高峰时段** = 北京时间**周一至周五（不含中国法定节假日）09:00–12:00 与 14:00–18:00**；其余全部空闲，**含周末全天与法定节假日全天**。
+- **调休上班日例外**：官方通知明确写「X 月 X 日上班」的周末按**工作日**处理，高峰时段照常生效、按高峰价计价（2027 年：1/31、2/14、5/8、9/26、10/9）。可用 `config.workdays` 追加，`config.holidays` 与它同日冲突时以节假日为先。
 - 缓存写入（`cacheWriteTokens`）官方没有独立单价，本插件按**未命中输入**计价。
 - 思考 token（`reasoningTokens`）计入输出计费——官方页面只分输入命中/未命中/输出三档，未单列思考价。
 - **CNY 与 USD 是两套独立价目表**，按余额接口返回的 `currency` 选表，不做汇率换算。
-- 时段归属按**该轮开始时间**判定。
+- **时段归属按每个 step 自己的发起时刻（`step/start`）判定**，模型取该步实际响应的 `message.source.model`。一轮几十个请求可能横跨午休/晚高峰切换或中途换模型；不能拿整轮第一刻或最后一个模型一刀切。
+- 缺少 `step/start` 的旧日志该步回退到轮开始时刻；连步骤账本都没有的旧数据回退为整轮一次计价（兼容旧版）。
+- 同轮出现多种时段或模型时，响应的 `cost.band` / `cost.model` 为 `'mixed'`，界面显示「跨峰谷/模型」徽标；其余情况保留单一值 `peak` / `off` 与计价模型键。
+- **子代理另计**：通过 `subagent/catalog` 事件与 `sessionPersistence` / `sessions.list()` 的 `parentSession` 关系递归找到所有后代子会话（含孙代理），各自走同一套逐步骤计价，汇总到 `subagents`。`totals` 只统计当前会话，不混入子代理；界面另显示「子会话」金额。缺失的子会话计入 `subagents.missing`，不阻断其余汇总。
 
 内置价目表（元 / 百万 tokens）：
 
@@ -43,7 +48,7 @@ cost = 命中输入/1e6 × P_hit + 未命中输入/1e6 × P_miss + 输出/1e6 ×
 | deepseek-flash | 0.02 | 0.04 | 1 | 2 | 4 | 8 |
 | deepseek-v4-pro | 0.15 | 0.30 | 4.5 | 9.0 | 13.5 | 27.0 |
 
-> 价格与时段规则由 DeepSeek 单方面调整，且**价目表页面本身不印生效日期**。所以它们在本插件里是**常量而非硬编码在逻辑中**，改价只需改 `index.js` 顶部的 `PRICES` / `HOLIDAYS` 并把 `PRICE_VERSION` 往后挪。价格变动不在界面上做提醒。
+> 价格与时段规则由 DeepSeek 单方面调整，且**价目表页面本身不印生效日期**。所以它们在本插件里是**常量而非硬编码在逻辑中**：改价改 `index.js` 顶部的 `BASE_PRICES` 并把 `PRICE_VERSION` 往后挪；改节假日/调休改 `BASE_HOLIDAYS` / `BASE_WORKDAYS` 并把 `CALENDAR_VERSION` 往后挪。两个版本戳都会出现在 `/dsh-simple-cost/state` 响应里（`priceVersion` / `holidayVersion`），可用来确认加载的是哪一版。价格变动不在界面上做提醒。
 
 ## 架构（为什么逻辑在 Host 半边）
 
@@ -78,20 +83,22 @@ cost = 命中输入/1e6 × P_hit + 未命中输入/1e6 × P_miss + 输出/1e6 ×
 
 | 文件 | 作用 |
 |---|---|
-| `index.js` | Host 半边：余额读取、事件流折叠成逐轮计费（含 `messageIds` → 轮次映射）、峰谷判定、AI 分析、两条 HTTP 路由。**无任何静态 import** |
-| `client.js` | 浏览器半边：侧栏卡片 + 会话信息条 + 逐轮行 + AI 分析面板 |
+| `index.js` | Host 半边：余额读取、事件流折叠成逐步骤记录（`stepStarts_` + 每步时刻/模型/usage）、逐请求峰谷与模型计价、子代理递归汇总、AI 分析、两条 HTTP 路由。**无任何静态 import** |
+| `client.js` | 浏览器半边：侧栏卡片 + 会话信息条（含子会话另计）+ 逐轮行（含跨峰谷/模型徽标）+ AI 分析面板 |
 | `cordis.patch.yml` | bundle patch：把 Host 半边插入 profile |
-| `package.json` | `dsh.bundle.patch` + `dsh.client`（`platform: web`）声明 |
+| `package.json` | `version`、`engines.dsh` 兼容声明、`dsh.bundle.patch` + `dsh.client`（`platform: web`）声明 |
 
 ## 已知限制
 
 - 余额优先走官方公开接口 `GET https://api.deepseek.com/user/balance`（能区分充值/赠送余额、CNY/USD 多币种）；取不到时回退到 DSH 自己的平台钱包读取，该路径没有赠送余额拆分。
-- 高峰/空闲的归属时刻按**该轮开始时间**判定（官方未说明按开始还是结束计费）。
-- 法定节假日表内置到 2026 年（国务院办公厅国办发明电〔2025〕7 号）。跨年需要补表。
-- 调休上班的周末仍按**空闲**计价——官方规则只说「周一至周五（不含中国法定节假日）」，未提调休。
+- 本插件是**估算**，不是平台账单：官方按请求结算，插件只在 DSH 写入了带 usage 的 `assistant/message` 事件时才知道这次调用的用量。标题生成、搜索摘要、你点击的「AI 分析」等附带请求没有 usage 事件，不在统计内；并发会话、自动化会话、其他账号消费也不在当前会话数字内。需要逐分对账请用平台「用量信息」页导出的账单。
+- 跨峰谷轮次、单轮内切换模型现在按各步分别为准；如果某步缺少 `step/start` 或用旧格式日志，只能回退轮开始时刻/整轮口径，可能与平台有偏差。子代理费用仅覆盖能找到日志或目录事件的同账号后代会话，读取失败的会话在子会话提示中注明缺失个数。
+- 法定节假日表内置到 **2027 年**（2026 年：国办发明电〔2025〕7 号；2027 年：国办发明电〔2026〕10 号）。跨年需要补表。2026 年的**调休上班日**没有逐日收录（该年剩余日子已无调休上班日），需要时用 `config.workdays` 追加。
+- 会话总额按 **1e-6 货币单位的整数**累加（响应里的 `totals.costMicro`），逐轮值各自再求和不会漂移；界面上的 2/4 位小数只是展示取整，鼠标悬停可看到未取整原值。
+- 调休上班日按**工作日**计价，内置 2027 年的 1/31、2/14、5/8、9/26、10/9；与 `config.holidays` 同日冲突时以节假日为准。
 - 会话日志里的 `reasoningTokens` 若某轮没有上报，则该轮按 0 计——这与官方「思考按输出价计费」的口径一致，不会重复计价。
 - **AI 分析的成本上限是「思考 + 正文」的总量**：`deepseek-flash` / `deepseek-v4-pro` 官方默认开思考模式，思考 token 也计入 `maxTokens`。实测 `maxTokens=1200` 时整份预算被思考吃光（`finish.reason.kind === 'max-tokens'`），只回思考不回正文；现已改为 `6000`，并且即便正文为空也会把思考内容作为降级结果返回。
-- 逐轮费用与实际账单存在**极小的四舍五入差**（每一轮独立取整到 4 位小数后再求和）。
+- 逐轮/会话费用与实际账单可能仍有**末位差**：每步按未取整金额相加，每轮最后舍入到 1e-6 的整数（`cost.micro`），会话再按整数累加（`totals.costMicro`）；界面四舍五入到 2/4 位小数，悬停可看未取整原值。平台整段结算与本地估算模型仍可能有细微差异，不能当作扣款凭证。
 
 ## 安装
 
@@ -106,4 +113,18 @@ plugin_manager { action: "install_bundle", target: "<克隆下来的绝对路径
 
 **② 从插件市场安装**——本插件正在提交至 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 精选列表；被收录后即可在 DSH 内置的插件市场（`dshmarket`）里一键安装，无需手动克隆。
 
-安装后刷新页面即可看到三处落点。改 `client.js` 后刷新页面即可生效；改 `index.js`（Host 半边）需要重启 DSH 进程。
+安装后刷新页面即可看到三处落点。改 `client.js` 后刷新页面即可生效；改 `index.js`（Host 半边）时，0.2.2 起的 DSH 会热重载模块（实测不用重启进程），旧版本可能仍需重启——判断依据是 `/dsh-simple-cost/state` 里的 `holidayVersion` / `priceVersion` 是否已经是新值。
+
+## 自检
+
+时段判定与计价也能不开界面直接验（宿主启用了路由鉴权时直接 `curl` 会得到 `401 unauthorized`，此时以界面或带鉴权的请求为准）：
+
+```
+# 当前时段快照（含峰谷、余额、本会话逐轮与总额）
+curl "http://127.0.0.1:<DSH 端口>/dsh-simple-cost/state"
+
+# 钉住某个时刻看判定：核对节假日表 / 调休上班日表 / 倒计时文案
+curl "http://127.0.0.1:<DSH 端口>/dsh-simple-cost/state?at=2027-02-14T10:00:00%2B08:00"
+```
+
+`at` 只影响「现在几点」这一个输入（接受 epoch 毫秒或 ISO 字符串），余额、会话折叠与金额照常真实计算；两个路由都只接受回环地址。

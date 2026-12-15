@@ -84,6 +84,13 @@ window.__ModuleLoader__.load({
       recentBadge: "≈",
       recentBadgeTitle: "未锁定到当前对话，显示的是最近有活动的会话",
       turnCostLabel: "本轮对话约{amount}",
+      subagentCostLabel: "子会话",
+      subagentCostTitle: "子会话另计 {amount}（{count} 个，不计入本会话费用）",
+      subagentMissingTitle: "另有 {n} 个子会话未能读取",
+      costTitleOwn: "{amount}（未取整，估算）",
+      costTitleWithSub: "本会话 {own} + 子会话 {sub} ≈ 合计 {total}（未取整，估算）",
+      turnMixedTitle: "各步骤按自己的发起时刻和模型分别计价 · {amount}（未取整，估算）",
+      turnMixedBadge: "跨峰谷/模型",
       turnAnalyze: "AI 分析本轮对话",
       analysisLoading: "分析中…",
       analysisLoadingHint: "正在分析这一轮的 token 去向，可能需要 30–120 秒，请不要关闭页面。",
@@ -120,6 +127,13 @@ window.__ModuleLoader__.load({
       recentBadge: "≈",
       recentBadgeTitle: "Not locked to the current chat — showing the session with the most recent activity",
       turnCostLabel: "This turn ≈ {amount}",
+      subagentCostLabel: "Subagents",
+      subagentCostTitle: "Subagents billed separately: {amount} ({count}), not included in this session",
+      subagentMissingTitle: "{n} more subagent session(s) could not be read",
+      costTitleOwn: "{amount} (unrounded estimate)",
+      costTitleWithSub: "This session {own} + subagents {sub} ≈ total {total} (unrounded estimate)",
+      turnMixedTitle: "Each step is priced at its own start time and model · {amount} (unrounded estimate)",
+      turnMixedBadge: "mixed rates",
       turnAnalyze: "Analyze this turn with AI",
       analysisLoading: "Analyzing…",
       analysisLoadingHint: "Analyzing where this turn's tokens went. This can take 30–120 seconds; keep this page open.",
@@ -182,6 +196,7 @@ window.__ModuleLoader__.load({
 .dsc-dock{display:inline-flex;align-items:center;gap:4px;min-width:0;font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--dsw-alias-label-secondary,#8a8f98)}
 .dsc-dock-label{color:var(--dsw-alias-label-secondary,#8a8f98)}
 .dsc-dock-cost{color:var(--dsw-alias-label-primary,#1f2328)}
+.dsc-dock-sub{flex:none;padding-left:6px;border-left:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));color:var(--dsw-alias-label-secondary,#8a8f98);cursor:help}
 .dsc-approx{flex:none;padding:0 3px;border-radius:4px;background:var(--dsw-alias-bg-layer-2,#f5f6f7);color:var(--dsw-alias-label-secondary,#9aa0a6);cursor:help}
 `;
 
@@ -189,6 +204,7 @@ window.__ModuleLoader__.load({
     const TURN_STYLES = `
 .dsc-turn-action{display:inline-flex;align-items:center;gap:8px;min-width:0;font-size:12px;line-height:1;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#8a8f98)}
 .dsc-turn-cost{white-space:nowrap;color:var(--dsw-alias-label-secondary,#8a8f98)}
+.dsc-turn-mixed{flex:none;margin-left:4px;padding:0 3px;border-radius:4px;background:var(--dsw-alias-bg-layer-2,#f5f6f7);color:var(--dsw-alias-label-secondary,#9aa0a6);font-size:10px;cursor:help}
 .dsc-abtn{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:4px;background:transparent;color:var(--dsw-alias-label-secondary,#8a8f98);font:inherit;font-size:10px;line-height:1;cursor:pointer}
 .dsc-abtn:hover:enabled{border-color:var(--dsw-alias-brand-primary,#4d6bfe);color:var(--dsw-alias-brand-primary,#4d6bfe)}
 .dsc-abtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:1px}
@@ -238,6 +254,15 @@ window.__ModuleLoader__.load({
     /** 余额一律两位小数；费用小额用四位，≥1 元用两位。 */
     function costText(value, symbol) {
       return moneyText(value, symbol, Math.abs(toNumber(value)) >= 1 ? 2 : 4);
+    }
+
+    /**
+     * 未取整的金额文本，只放在 title 里给对账用。
+     * 后端给的 total 是完整精度的浮点（会话总额按 1e-6 整数累加后还原），
+     * 界面上的 2/4 位小数是展示取整，两者不该被混为一谈。
+     */
+    function exactText(value, symbol) {
+      return moneyText(value, symbol, 6);
     }
 
     /** 币种符号；后端会下发 symbol，这里只是缺省兜底。 */
@@ -641,13 +666,40 @@ window.__ModuleLoader__.load({
       /** ≈：没拿到会话 id，或拿到了但后端没匹配上（显示的是最近有活动的会话）。 */
       const approx = session !== null && (sessionId === "" || (data && data.sessionResolved === "recent"));
       const cost = session === null ? PLACEHOLDER : costText(session.totals && session.totals.cost, symbol);
+      /** 子会话另计：只展示摘要，不并入本会话的 cost；缺失的会话由 tooltip 说明。 */
+      const subagents = session !== null && session.subagents && typeof session.subagents === "object" ? session.subagents : null;
+      const subCount = subagents !== null && Number(subagents.count) > 0 ? Number(subagents.count) : 0;
+      const subMissing = subagents !== null && Number(subagents.missing) > 0 ? Number(subagents.missing) : 0;
+      const subCost = subCount > 0 && subagents.totals ? toNumber(subagents.totals.cost) : 0;
+      const ownCost = session !== null && session.totals ? toNumber(session.totals.cost) : 0;
+      const missingNote = subMissing > 0 ? fmt(t, "subagentMissingTitle", { n: subMissing }) : "";
+      /** 悬停看未取整原值；有子会话时给出本会话 + 子会话的参考合计。 */
+      let costTitle;
+      if (session === null) {
+        costTitle = undefined;
+      } else {
+        costTitle = subCount > 0
+          ? fmt(t, "costTitleWithSub", {
+            own: exactText(ownCost, symbol),
+            sub: exactText(subCost, symbol),
+            total: exactText(ownCost + subCost, symbol),
+          })
+          : fmt(t, "costTitleOwn", { amount: exactText(ownCost, symbol) });
+        if (missingNote !== "") costTitle += "\n" + missingNote;
+      }
+      const subTitle = subCount > 0
+        ? fmt(t, "subagentCostTitle", { amount: exactText(subCost, symbol), count: subCount })
+        : missingNote;
 
       return h(
         "span",
         { className: "dsc-dock" },
         h("style", { key: "style" }, DOCK_STYLES),
         h("span", { key: "label", className: "dsc-dock-label" }, t("sessionCostLabel")),
-        h("span", { key: "cost", className: "dsc-dock-cost" }, cost),
+        h("span", { key: "cost", className: "dsc-dock-cost", title: costTitle }, cost),
+        subCount > 0 || subMissing > 0
+          ? h("span", { key: "sub", className: "dsc-dock-sub", title: subTitle }, subCount > 0 ? t("subagentCostLabel") + " " + costText(subCost, symbol) : t("subagentCostLabel"))
+          : null,
         approx
           ? h("span", { key: "approx", className: "dsc-approx", title: t("recentBadgeTitle") }, t("recentBadge"))
           : null,
@@ -750,6 +802,15 @@ window.__ModuleLoader__.load({
       const baseSymbol = (data && data.symbol) || symbolOf(data && data.currency, "¥");
       const symbol = turn.cost && turn.cost.currency ? symbolOf(turn.cost.currency, baseSymbol) : baseSymbol;
       const amount = costText(turn.cost && turn.cost.total, symbol);
+      /**
+       * 混合口径：一轮里有的步骤走空闲、有的走高峰，或用了不同模型。
+       * 后端 cost.model / cost.band 此时为 'mixed'；标注出来避免把它当成单一单价。
+       */
+      const costModel = turn.cost && turn.cost.model;
+      const costBand = turn.cost && turn.cost.band;
+      const mixed = costModel === "mixed" || costBand === "mixed";
+      const exactCost = exactText(turn.cost && turn.cost.total, symbol);
+      const costTitle = mixed ? fmt(t, "turnMixedTitle", { amount: exactCost }) : exactCost;
       const loading = !!(node && node.status === "loading");
       const opened = open && anchor !== null;
 
@@ -852,7 +913,10 @@ window.__ModuleLoader__.load({
           "span",
           { key: "action", ref: rootRef, className: "dsc-turn-action", style: { order: TURN_ACTION_ORDER } },
           h("style", { key: "style" }, TURN_STYLES),
-          h("span", { key: "cost", className: "dsc-turn-cost" }, fmt(t, "turnCostLabel", { amount })),
+          h("span", { key: "cost", className: "dsc-turn-cost", title: costTitle }, fmt(t, "turnCostLabel", { amount })),
+          mixed
+            ? h("span", { key: "mixed", className: "dsc-turn-mixed", title: costTitle }, t("turnMixedBadge"))
+            : null,
           overThreshold ? h(
             "button",
             {
