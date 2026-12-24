@@ -1,8 +1,8 @@
 {
   "name": "dsh-simple-cost",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "MIT",
-  "description": "DeepSeek 账户余额与本会话计费挂件：常驻在侧边栏账户区上方，显示账户余额、当前对话的 token 费用、峰谷时段提醒，并对超出 token 阈值的单轮对话提供按钮触发的 AI 分析。",
+  "description": "DeepSeek 账户余额与本会话计费挂件：侧栏底部的紧凑余额按钮（点击展开余额、多钱包与峰谷时段详情），输入框下方显示当前会话费用与子会话另计，逐轮显示按请求计价的费用，并对超出 token 阈值的单轮对话提供按钮触发的 AI 分析。",
   "type": "module",
   "main": "index.js",
   "icon": "./icon.svg",
@@ -42,7 +42,7 @@
   },
   "author": "lhylhy2024",
   "engines": {
-    "dsh": ">=0.2.0"
+    "dsh": "^0.3.0-rc.4"
   },
   "dsh": {
     "bundle": {

@@ -2,10 +2,11 @@
 //
 // 三个落点（全部由本文件注册，互不重叠）：
 //
-// 落点一：`sidebar.footer.action`（root 作用域）。它是 `sidebar.settings`（账户区）的前一个兄弟，
-//   所以注册到这里天然落在「用户栏上方」。容器宽 100%、高由内容撑开；侧栏折叠时容器退化为
-//   `width:auto` 居中，此时 props.wide === false，只渲染一枚 18px 徽标。
-//   内容只剩两块：**账户余额** 与 **空闲/高峰时段**（不再有会话费用、逐轮明细、价目版本）。
+// 落点一：`sidebar.footer.action`（root 作用域）。DSH 0.3 起这里是与「知识库」等动作并排的
+//   横向 footer 工具条，不再是独占一列的宽卡片。宽布局只渲染一个紧凑动作按钮（时段圆点 +
+//   余额数字），点击在 portal 浮层里展开完整余额、多钱包、峰谷倒计时与刷新按钮。DSH 0.3.0-rc.4
+//   折叠侧栏时不渲染这个 slot；若宿主在折叠态以 props.wide === false 挂载，则退化为 18px 的窄徽标，
+//   不打开浮层。余额数字在 title/aria-label 中始终可读。
 //
 // 落点二：`conversation.composer.dock`（session 作用域，输入框下方居中的信息条）。
 //   一行小字「本会话费用 ¥0.0560」，与官方 `mf/stats` 同一视觉层级；standardProps 里带 sessionId。
@@ -158,15 +159,26 @@ window.__ModuleLoader__.load({
     /* ---------------------------------------------------------------- 样式 */
 
     /*
-     * 三段样式各自跟着自己的落点注入（组件根节点内联 <style>），这样即使侧栏卡片没挂载，
+     * 三段样式各自跟着自己的落点注入（组件根节点内联 <style>），这样即使侧栏按钮没挂载，
      * 信息条与逐轮条目也能独立成style。只引用 --dsw-alias-* 主题令牌（14 个合法令牌之内），
      * 每个令牌都给字面量兜底。
      */
 
-    /** 落点一：侧栏卡片。 */
+    /**
+     * 落点一：侧栏底部的紧凑余额按钮 + 详情浮层。
+     *
+     * DSH 0.3 起 `sidebar.footer.action` 是与其他底部动作（知识库、Cordis 面板等）并排的
+     * 横向工具条。这里按“动作按钮”的形态占位：只放一个状态圆点和余额数字，完整明细
+     * （刷新、多钱包、赠送余额、下一时段倒计时）收进点击后打开的浮层，避免整宽竖卡片在
+     * flex 行里被压成一字一行。
+     */
     const CARD_STYLES = `
-.dsc-root{width:100%;box-sizing:border-box;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#1f2328)}
-.dsc-card{width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:8px;background:var(--dsw-alias-bg-layer-1,#ffffff)}
+.dsc-root{flex:0 0 auto;min-width:0;max-width:100%;box-sizing:border-box;font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#1f2328)}
+.dsc-chip{display:inline-flex;align-items:center;gap:5px;height:30px;max-width:100%;box-sizing:border-box;padding:0 7px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary,#1f2328);font:inherit;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
+.dsc-chip:hover,.dsc-chip.is-open{background:var(--dsw-alias-bg-layer-2,#f5f6f7)}
+.dsc-chip:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:1px}
+.dsc-chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dsc-balance-pop{overflow:auto}
 .dsc-block{display:flex;flex-direction:column;gap:2px;min-width:0}
 .dsc-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
 .dsc-label{color:var(--dsw-alias-label-secondary,#8a8f98)}
@@ -291,7 +303,7 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------ 共享 store */
 
     /*
-     * 三个落点共用同一份快照：侧栏卡片只读余额与时段，信息条读本会话费用，
+     * 三个落点共用同一份快照：侧栏按钮只读余额与时段，信息条读本会话费用，
      * 逐轮条目读某一轮的费用。逐轮条目数量随对话轮数增长，所以：
      *   · 只允许有一个轮询器（startPolling 幂等，第一个订阅者开启）；
      *   · 没有订阅者时立刻停掉定时器（stopPolling），不留后台请求；
@@ -517,6 +529,56 @@ window.__ModuleLoader__.load({
       const peak = !!(phase && phase.peak);
       const symbol = (data && data.symbol) || symbolOf(data && data.currency, "¥");
       const balance = (data && data.balance) || null;
+      /** 宽布局下详情浮层的开关与锚点（相对视口）；折叠态不打开浮层。 */
+      const [open, setOpen] = useState(false);
+      const [anchor, setAnchor] = useState(null);
+      const rootRef = useRef(null);
+      const panelRef = useRef(null);
+
+      /**
+       * 浮层挂在 document.body 上，点击触发器和浮层本身之外的地方或按 Escape 时收起。
+       * 刷新按钮在浮层内，不会触发这里的外部点击关闭。
+       */
+      useEffect(() => {
+        if (!open) return undefined;
+        const onPointerDown = (event) => {
+          const target = event.target;
+          if (rootRef.current && rootRef.current.contains(target)) return;
+          if (panelRef.current && panelRef.current.contains(target)) return;
+          setOpen(false);
+        };
+        const onKeyDown = (event) => {
+          if (event.key === "Escape") setOpen(false);
+        };
+        document.addEventListener("pointerdown", onPointerDown, true);
+        document.addEventListener("keydown", onKeyDown);
+        return () => {
+          document.removeEventListener("pointerdown", onPointerDown, true);
+          document.removeEventListener("keydown", onKeyDown);
+        };
+      }, [open]);
+
+      /**
+       * 点开详情：浮层锚在按钮上方，水平方向按视口夹住，不超出侧栏也不越过屏幕边缘。
+       * 与逐轮 AI 浮层同一套 fixed 定位思路，但这里只展示余额/时段，尺寸更小。
+       */
+      const toggleDetails = (event) => {
+        if (open) {
+          setOpen(false);
+          return;
+        }
+        const rect = event.currentTarget.getBoundingClientRect();
+        const viewportWidth = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+        const viewportHeight = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+        const pad = 8;
+        const width = Math.max(220, Math.min(300, viewportWidth - pad * 2));
+        setAnchor({
+          left: Math.max(pad, Math.min(rect.left, viewportWidth - width - pad)),
+          bottom: Math.max(pad, viewportHeight - rect.top + 8),
+          width,
+        });
+        setOpen(true);
+      };
 
       /** 余额主行：只有 status === 'ready' 才显示数字，其余显示明确原因（绝不显示 0）。 */
       const wallets = balance && balance.status === "ready" && Array.isArray(balance.wallets) ? balance.wallets : [];
@@ -607,11 +669,68 @@ window.__ModuleLoader__.load({
         ),
       ));
 
+      /** 触发器里只放一个紧凑数字；读不到时用占位符，完整状态在 title 与详情浮层里。 */
+      const chipText = balance !== null && balance.status === "ready"
+        ? (wallets.length > 0
+          ? moneyText(wallets[0].total, symbolOf(wallets[0].currency, symbol), 2)
+          : moneyText(0, symbol, 2))
+        : PLACEHOLDER;
+
+      /**
+       * 详情浮层：DSH 0.3 的 footer 动作区空间有限，完整卡片（刷新、余额提示、多钱包、
+       * 峰谷倒计时）放到点击后展开的 portal 里；portal 挂 document.body，避开侧栏 overflow 裁剪。
+       */
+      const details = open && anchor !== null && createPortal !== null && typeof document !== "undefined"
+        ? createPortal(
+          h(
+            "div",
+            {
+              ref: panelRef,
+              className: "dsc-pop dsc-balance-pop",
+              role: "dialog",
+              "aria-label": t("title"),
+              style: {
+                left: anchor.left,
+                bottom: anchor.bottom,
+                width: anchor.width,
+                maxHeight: "calc(100vh - 16px)",
+              },
+            },
+            h(
+              "div",
+              { className: "dsc-pop-head" },
+              h("span", { className: "dsc-pop-title" }, t("title")),
+              h(
+                "button",
+                { type: "button", className: "dsc-pop-close", onClick: () => setOpen(false) },
+                t("analysisClose"),
+              ),
+            ),
+            blocks,
+          ),
+          document.body,
+        )
+        : null;
+
       return h(
         "div",
-        { className: "dsc-root" },
+        { ref: rootRef, className: "dsc-root" },
         h("style", { key: "style" }, CARD_STYLES),
-        h("div", { key: "card", className: "dsc-card" }, blocks),
+        h(
+          "button",
+          {
+            type: "button",
+            className: `dsc-chip ${open ? "is-open" : ""}`,
+            title: summary,
+            "aria-label": summary,
+            "aria-haspopup": "dialog",
+            "aria-expanded": open,
+            onClick: toggleDetails,
+          },
+          h("span", { className: `dsc-dot ${peak ? "is-peak" : "is-off"}` }),
+          h("span", { className: "dsc-chip-text" }, chipText),
+        ),
+        details,
       );
     }
 
@@ -945,7 +1064,7 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), "dsh-simple-cost: dictionaries");
       const t = ctx.locale.bind(NS);
 
-      // 落点一：账户区上方的余额 / 时段卡片（root 作用域，拿不到 sessionId，也不需要）。
+      // 落点一：侧栏底部动作区的余额按钮 + 详情浮层（root 作用域，拿不到 sessionId，也不需要）。
       ctx.slots.inject(SLOT_SIDEBAR, () =>
         ctx.slots.register(
           {
