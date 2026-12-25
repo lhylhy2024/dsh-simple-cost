@@ -2,11 +2,11 @@
 //
 // 三个落点（全部由本文件注册，互不重叠）：
 //
-// 落点一：`sidebar.footer.action`（root 作用域）。DSH 0.3 起这里是与「知识库」等动作并排的
-//   横向 footer 工具条，不再是独占一列的宽卡片。宽布局只渲染一个紧凑动作按钮（时段圆点 +
-//   余额数字），点击在 portal 浮层里展开完整余额、多钱包、峰谷倒计时与刷新按钮。DSH 0.3.0-rc.4
-//   折叠侧栏时不渲染这个 slot；若宿主在折叠态以 props.wide === false 挂载，则退化为 18px 的窄徽标，
-//   不打开浮层。余额数字在 title/aria-label 中始终可读。
+// 落点一：`sidebar.footer.action`（root 作用域）。只借这个 slot 挂载一个 display:none 的测量锚点，
+//   不占横向 footer 工具条（「知识库」等动作）的宽度。可见的余额徽标（时段圆点 + 余额数字）portal
+//   到 document.body 后固定在侧栏品牌行右侧；点击在同样挂 body 的 portal 浮层里向下展开完整余额、
+//   多钱包、峰谷倒计时与刷新按钮，宽度不超过侧栏内容区。DSH 0.3.0-rc.4 折叠侧栏时不渲染这个 slot；
+//   若宿主在折叠态以 props.wide === false 挂载，则退化为 18px 的窄徽标，不打开浮层。
 //
 // 落点二：`conversation.composer.dock`（session 作用域，输入框下方居中的信息条）。
 //   一行小字「本会话费用 ¥0.0560」，与官方 `mf/stats` 同一视觉层级；standardProps 里带 sessionId。
@@ -67,6 +67,18 @@ window.__ModuleLoader__.load({
     /** AI 分析浮层锚点与尺寸。 */
     const POP_MAX_WIDTH = 560;
     const POP_Z_INDEX = 60;
+    /** 余额徽标浮在侧栏品牌行右侧；height 24，中心与 0.3 的品牌行对齐。 */
+    const SIDEBAR_CHIP_TOP = 46;
+    /** 余额详情浮层最大宽度：0.3 展开侧栏约 280px，留出两侧安全边距后收到 236。 */
+    const BALANCE_POP_MAX_WIDTH = 236;
+    /**
+     * 两个 portal 浮层共用的表面样式。背景必须用实心表面色（不是半透明的 overlay 色），
+     * 否则后面的对话文字会透出来干扰阅读。余额浮层和逐轮分析各自挂载，不能依赖另一处
+     * 已经注入过这段样式。
+     */
+    const POP_STYLES = `
+.dsc-pop{position:fixed;z-index:${POP_Z_INDEX};display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:8px;background:var(--dsw-alias-bg-layer-1,#ffffff);color:var(--dsw-alias-label-primary,#1f2328);box-shadow:0 12px 32px rgba(0,0,0,.28);font-size:12px;line-height:1.5;text-align:left;isolation:isolate}
+`;
 
     /* ---------------------------------------------------------------- 字典 */
 
@@ -165,20 +177,22 @@ window.__ModuleLoader__.load({
      */
 
     /**
-     * 落点一：侧栏底部的紧凑余额按钮 + 详情浮层。
+     * 落点一：侧栏品牌行右侧的紧凑余额徽标 + 详情浮层。
      *
      * DSH 0.3 起 `sidebar.footer.action` 是与其他底部动作（知识库、Cordis 面板等）并排的
-     * 横向工具条。这里按“动作按钮”的形态占位：只放一个状态圆点和余额数字，完整明细
-     * （刷新、多钱包、赠送余额、下一时段倒计时）收进点击后打开的浮层，避免整宽竖卡片在
-     * flex 行里被压成一字一行。
+     * 横向工具条。这个槽位本身仍负责组件的挂载生命周期，但余额触发器用 fixed 定位浮到
+     * 品牌行右侧，不参与底部工具条的 flex 排版，也就不再挤压「知识库」。
+     * 完整明细（刷新、多钱包、赠送余额、下一时段倒计时）收进点击后打开的浮层；浮层改挂
+     * 到 document.body 并带上 border-box，宽度跟着侧栏收缩，完整落在左侧栏内部。
      */
     const CARD_STYLES = `
-.dsc-root{flex:0 0 auto;min-width:0;max-width:100%;box-sizing:border-box;font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#1f2328)}
-.dsc-chip{display:inline-flex;align-items:center;gap:5px;height:30px;max-width:100%;box-sizing:border-box;padding:0 7px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary,#1f2328);font:inherit;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
+${POP_STYLES}
+.dsc-root{position:fixed;z-index:${POP_Z_INDEX - 1};box-sizing:border-box;font-size:11px;line-height:1.4;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#1f2328)}
+.dsc-chip{display:inline-flex;align-items:center;gap:4px;height:24px;max-width:100%;box-sizing:border-box;padding:0 5px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary,#1f2328);font:inherit;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
 .dsc-chip:hover,.dsc-chip.is-open{background:var(--dsw-alias-bg-layer-2,#f5f6f7)}
 .dsc-chip:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:1px}
 .dsc-chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.dsc-balance-pop{overflow:auto}
+.dsc-balance-pop{box-sizing:border-box;overflow:auto;gap:5px;padding:8px 9px}
 .dsc-block{display:flex;flex-direction:column;gap:2px;min-width:0}
 .dsc-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
 .dsc-label{color:var(--dsw-alias-label-secondary,#8a8f98)}
@@ -214,6 +228,7 @@ window.__ModuleLoader__.load({
 
     /** 落点三：逐轮条目 + AI 分析浮层。 */
     const TURN_STYLES = `
+${POP_STYLES}
 .dsc-turn-action{display:inline-flex;align-items:center;gap:8px;min-width:0;font-size:12px;line-height:1;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#8a8f98)}
 .dsc-turn-cost{white-space:nowrap;color:var(--dsw-alias-label-secondary,#8a8f98)}
 .dsc-turn-mixed{flex:none;margin-left:4px;padding:0 3px;border-radius:4px;background:var(--dsw-alias-bg-layer-2,#f5f6f7);color:var(--dsw-alias-label-secondary,#9aa0a6);font-size:10px;cursor:help}
@@ -222,7 +237,6 @@ window.__ModuleLoader__.load({
 .dsc-abtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:1px}
 .dsc-abtn:disabled{opacity:.6;cursor:default}
 .dsc-abtn.is-open{border-color:var(--dsw-alias-brand-primary,#4d6bfe);color:var(--dsw-alias-brand-primary,#4d6bfe)}
-.dsc-pop{position:fixed;z-index:${POP_Z_INDEX};display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:8px;background:var(--dsw-alias-bg-overlay,#ffffff);box-shadow:0 10px 28px rgba(0,0,0,.18);font-size:12px;line-height:1.5;text-align:left;color:var(--dsw-alias-label-primary,#1f2328)}
 .dsc-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .dsc-pop-title{font-weight:600;color:var(--dsw-alias-label-primary,#1f2328)}
 .dsc-pop-tools{display:inline-flex;align-items:center;gap:6px;min-width:0}
@@ -513,6 +527,23 @@ window.__ModuleLoader__.load({
     /* ---------------------------------------------------------- 落点一：侧栏 */
 
     /**
+     * 找挂载点所在的侧栏底栏区域。DSH 的 slot 包装层可能是 display:contents（量出来是
+     * 0×0），所以沿父链找第一个真正有宽度、且明显窄于主区域的侧栏级容器。
+     * 只用于拿侧栏的 left/right/width，不修改宿主 DOM。
+     */
+    function sidebarRowRect(root) {
+      if (!root || typeof window === "undefined") return null;
+      const viewportWidth = window.innerWidth > 0 ? window.innerWidth : 1280;
+      let node = root.parentElement;
+      while (node && node !== document.body && node !== document.documentElement) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width >= 160 && rect.height > 0 && rect.width <= Math.min(460, viewportWidth * 0.5)) return rect;
+        node = node.parentElement;
+      }
+      return null;
+    }
+
+    /**
      * 侧栏底部的余额 / 时段卡片（root 作用域）。
      * @param props.wide - 侧栏是否宽布局；false（折叠态）时只渲染 18px 徽标。
      * @param props.t - 本地化函数（由 apply 闭包注入，不依赖宿主传参）。
@@ -532,8 +563,36 @@ window.__ModuleLoader__.load({
       /** 宽布局下详情浮层的开关与锚点（相对视口）；折叠态不打开浮层。 */
       const [open, setOpen] = useState(false);
       const [anchor, setAnchor] = useState(null);
+      /** 触发器在视口里的 fixed 坐标；先量出挂载它的 footer 行再显形，避免首帧闪现。 */
+      const [place, setPlace] = useState(null);
       const rootRef = useRef(null);
+      /** 留在 footer 里的零尺寸锚点：只用来量侧栏几何，不参与横向排版。 */
+      const anchorRef = useRef(null);
       const panelRef = useRef(null);
+
+      /**
+       * 只借用 `sidebar.footer.action` 这个挂载点，不占它的排版宽度：
+       * `.dsc-root` 是 fixed，右边缘跟随 footer 行的右边缘（也就是侧栏内容区右边缘），
+       * 视觉上落在品牌行右侧的空白里。窗口缩放、侧栏宽度变化时重新量。
+       */
+      useEffect(() => {
+        if (!wide) return undefined;
+        const measure = () => {
+          const hostRect = sidebarRowRect(anchorRef.current);
+          if (!hostRect) return;
+          const viewportWidth = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+          const right = Math.round(Math.max(8, viewportWidth - hostRect.right));
+          setPlace((prev) => (prev !== null && prev.right === right ? prev : { top: SIDEBAR_CHIP_TOP, right }));
+        };
+        measure();
+        const observer = typeof ResizeObserver !== "undefined" && typeof document !== "undefined" ? new ResizeObserver(measure) : null;
+        if (observer) observer.observe(document.body);
+        if (typeof window !== "undefined") window.addEventListener("resize", measure);
+        return () => {
+          if (observer) observer.disconnect();
+          if (typeof window !== "undefined") window.removeEventListener("resize", measure);
+        };
+      }, [wide]);
 
       /**
        * 浮层挂在 document.body 上，点击触发器和浮层本身之外的地方或按 Escape 时收起。
@@ -559,8 +618,8 @@ window.__ModuleLoader__.load({
       }, [open]);
 
       /**
-       * 点开详情：浮层锚在按钮上方，水平方向按视口夹住，不超出侧栏也不越过屏幕边缘。
-       * 与逐轮 AI 浮层同一套 fixed 定位思路，但这里只展示余额/时段，尺寸更小。
+       * 点开详情：浮层从品牌行徽标下方向下展开，宽度不超过侧栏内容宽度，右边缘与徽标对齐。
+       * 随后再按视口夹一次，窗口缩到很窄时也不会越出屏幕。
        */
       const toggleDetails = (event) => {
         if (open) {
@@ -571,11 +630,16 @@ window.__ModuleLoader__.load({
         const viewportWidth = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
         const viewportHeight = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
         const pad = 8;
-        const width = Math.max(220, Math.min(300, viewportWidth - pad * 2));
+        const hostRect = sidebarRowRect(anchorRef.current);
+        const sidebarWidth = hostRect && hostRect.width > 0 ? hostRect.width : BALANCE_POP_MAX_WIDTH;
+        const width = Math.max(196, Math.min(BALANCE_POP_MAX_WIDTH, Math.floor(sidebarWidth), viewportWidth - pad * 2));
+        const sidebarRight = hostRect && hostRect.width > 0 ? Math.min(hostRect.right, viewportWidth - pad) : rect.right;
+        const top = Math.max(pad, rect.bottom + 6);
         setAnchor({
-          left: Math.max(pad, Math.min(rect.left, viewportWidth - width - pad)),
-          bottom: Math.max(pad, viewportHeight - rect.top + 8),
+          left: Math.max(pad, Math.min(rect.right, sidebarRight) - width),
+          top,
           width,
+          maxHeight: Math.max(96, viewportHeight - top - pad),
         });
         setOpen(true);
       };
@@ -691,9 +755,9 @@ window.__ModuleLoader__.load({
               "aria-label": t("title"),
               style: {
                 left: anchor.left,
-                bottom: anchor.bottom,
+                top: anchor.top,
                 width: anchor.width,
-                maxHeight: "calc(100vh - 16px)",
+                maxHeight: anchor.maxHeight,
               },
             },
             h(
@@ -712,9 +776,17 @@ window.__ModuleLoader__.load({
         )
         : null;
 
-      return h(
+      const trigger = h(
         "div",
-        { ref: rootRef, className: "dsc-root" },
+        {
+          ref: rootRef,
+          className: "dsc-root",
+          style: {
+            top: place === null ? SIDEBAR_CHIP_TOP : place.top,
+            right: place === null ? 8 : place.right,
+            visibility: place === null ? "hidden" : "visible",
+          },
+        },
         h("style", { key: "style" }, CARD_STYLES),
         h(
           "button",
@@ -731,6 +803,18 @@ window.__ModuleLoader__.load({
           h("span", { className: "dsc-chip-text" }, chipText),
         ),
         details,
+      );
+      /**
+       * 品牌行右边、底栏上方都是宿主区域；如果只把 fixed 元素留在 footer 的 React
+       * 子树里，它会落在该祖先的 stacking context 内，被品牌行盖住导致点不到。
+       * 所以整个触发器也 portal 到 body；footer 里只留一个 display:none 的测量锚点，
+       * 既拿得到侧栏宽度，也完全不占「知识库」那一行的位置。
+       */
+      if (createPortal === null || typeof document === "undefined") return trigger;
+      return h(
+        "span",
+        { ref: anchorRef, className: "dsc-anchor", "aria-hidden": "true", style: { display: "none" } },
+        createPortal(trigger, document.body),
       );
     }
 
@@ -1064,7 +1148,7 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), "dsh-simple-cost: dictionaries");
       const t = ctx.locale.bind(NS);
 
-      // 落点一：侧栏底部动作区的余额按钮 + 详情浮层（root 作用域，拿不到 sessionId，也不需要）。
+      // 落点一：侧栏品牌行右侧的余额徽标 + 详情浮层（借用 footer slot 的隐藏锚点，root 作用域，不需要 sessionId）。
       ctx.slots.inject(SLOT_SIDEBAR, () =>
         ctx.slots.register(
           {
